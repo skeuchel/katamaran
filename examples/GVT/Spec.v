@@ -469,6 +469,30 @@ Module RiscvPmpBlockVerifSpec.
     {{ "result_within_phys_mem",
        term_var "result_within_phys_mem" = term_val ty.bool true }}.
 
+  (* Every step checks for interrupts. In Machine mode with mstatus.MIE clear
+     none is taken whatever mip, mie and mideleg hold, so the contract keeps
+     those registers abstract and the executor never decodes them. *)
+  Definition sep_contract_dispatchInterrupt : SepContractFun dispatchInterrupt :=
+    {{ term_var "priv" = term_val ty_privilege Machine ∗
+       asn.chunk (chunk_ptsreg mstatus
+         (term_record rmstatus [nenv term_var "mpp"; term_var "spp"; term_var "mpie";
+                                term_var "spie"; term_val ty.bool false; term_var "sie"])) ∗
+       asn.chunk (chunk_ptsreg mip (term_var "vmip")) ∗
+       asn.chunk (chunk_ptsreg mie (term_var "vmie")) ∗
+       asn.chunk (chunk_ptsreg mideleg (term_var "vmideleg")) }}
+      fn dispatchInterrupt ["priv" :: ty_privilege] (ty.option (ty.prod ty_interruptType ty_privilege))
+    {{ "result_dispatchInterrupt",
+       term_var "result_dispatchInterrupt" = term_val (ty.option (ty.prod ty_interruptType ty_privilege)) (inr tt) ∗
+       asn.chunk (chunk_ptsreg mstatus
+         (term_record rmstatus [nenv term_var "mpp"; term_var "spp"; term_var "mpie";
+                                term_var "spie"; term_val ty.bool false; term_var "sie"])) ∗
+       asn.chunk (chunk_ptsreg mip (term_var "vmip")) ∗
+       asn.chunk (chunk_ptsreg mie (term_var "vmie")) ∗
+       asn.chunk (chunk_ptsreg mideleg (term_var "vmideleg")) }}
+    with ["mpp" :: ty_privilege; "spp" :: ty_privilege; "mpie" :: ty.bool; "spie" :: ty.bool;
+          "sie" :: ty.bool; "vmip" :: ty_Minterrupts; "vmie" :: ty_Minterrupts;
+          "vmideleg" :: ty_Minterrupts].
+
   Definition sep_contract_execute_EBREAK : SepContractFun execute_EBREAK :=
     RiscvPmpExecutor.Symbolic.Statistics.extend_postcond_with_debug sep_contract_execute_EBREAK.
 
@@ -488,6 +512,7 @@ Module RiscvPmpBlockVerifSpec.
       | @pmp_mem_write bytes H     => Some (@sep_contract_pmp_mem_write bytes H)
       | @checked_mem_read bytes H  => Some (@sep_contract_checked_mem_read bytes H)
       | @checked_mem_write bytes H => Some (@sep_contract_checked_mem_write bytes H)
+      | dispatchInterrupt          => Some sep_contract_dispatchInterrupt
       | execute_EBREAK            => Some sep_contract_execute_EBREAK
       | _                         => None
       end.
@@ -778,6 +803,12 @@ Module RiscvPmpSpecVerif.
   Lemma valid_contract_within_phys_mem : ValidContractDebug within_phys_mem.
   Proof. symbolic_simpl. intros. Lia.lia. Qed.
 
+  Lemma valid_contract_dispatchInterrupt : ValidContractWithFuelDebug 10 dispatchInterrupt.
+  Proof.
+    apply validcontract_with_erasure_and_fuel_sound; vm_compute; constructor; cbn.
+    exact I.
+  Qed.
+
   Lemma valid_contract_execute_EBREAK : ValidContractDebug execute_EBREAK.
   Proof. now symbolic_simpl. Qed.
 
@@ -832,6 +863,7 @@ Module RiscvPmpSpecVerif.
     - refine (valid_contract_debug _ H valid_pmpMatchAddr).
     - refine (valid_contract_debug _ H valid_mem_write_value).
     - refine (valid_contract_debug _ H valid_execute_fetch).
+    - refine (valid_contract_with_fuel_debug _ _ H valid_contract_dispatchInterrupt).
     - refine (valid_contract_debug _ H valid_contract_execute_EBREAK).
   Qed.
 End RiscvPmpSpecVerif.
