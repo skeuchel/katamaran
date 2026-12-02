@@ -1101,15 +1101,7 @@ Section Handler.
      bit-level chain. Case analysis on the symbolic fields reduces every
      branch to constants. *)
   Lemma sat__femtofwd : safeE vc__femtofwd.
-  Proof.
-    vm_compute. constructor; cbn.
-    intros;
-      repeat match goal with
-             | b : bool |- _ => destruct b
-             | p : Privilege |- _ => destruct p
-             end;
-      solve_handler.
-  Qed.
+  Proof. vm_compute. constructor; cbn. exact I. Qed.
 
   Lemma sat__femtosbi0 : safeE vc__femtosbi0.
   Proof. vm_compute. constructor; cbn. solve_handler. Qed.
