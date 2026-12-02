@@ -698,9 +698,63 @@ Module Type PartialEvaluationOn (Import B : Base).
       end.
     #[global] Arguments peval_update_vector_subrange {n} s l {p}.
 
+    (* [t = v] for a value [v], split along [bvapp] and [bvcons]. *)
+    Definition peval_eq_bool_val (t : Term Σ ty.bool) (v : Val ty.bool) :
+      Term Σ ty.bool := if v then t else term_not t.
+
+    Section WithPevalEqBvecVal.
+
+      Variable peval_eq_bvec_val :
+        (forall [m],  Term Σ (ty.bvec m) → Val (ty.bvec m) → Term Σ ty.bool).
+
+      Definition peval_eq_bvapp_val {m1 m2} (t1 : Term Σ (ty.bvec m1))
+        (t2 : Term Σ (ty.bvec m2)) (v : Val (ty.bvec (m1+m2))) :
+        Term Σ ty.bool :=
+        let (v1,v2) := bv.appView m1 m2 v in
+        peval_and (peval_eq_bvec_val t1 v1) (peval_eq_bvec_val t2 v2).
+
+      Definition peval_eq_bvcons_val {m} (t1 : Term Σ ty.bool)
+        (t2 : Term Σ (ty.bvec m)) (v : Val (ty.bvec (S m))) :
+        Term Σ ty.bool :=
+        let (v1,v2) := bv.view v in
+        peval_and (peval_eq_bool_val t1 v1) (peval_eq_bvec_val t2 v2).
+
+    End WithPevalEqBvecVal.
+
+    Equations(noeqns) peval_eq_bvec_val [m] (t : Term Σ (ty.bvec m)) (v : Val (ty.bvec m)) :
+      Term Σ ty.bool :=
+    | term_val _ v1               , v2 => term_val ty.bool (if eq_dec v1 v2 then true else false)
+    | term_binop bop.bvapp t1 t2  , v  => peval_eq_bvapp_val peval_eq_bvec_val t1 t2 v
+    | term_binop bop.bvcons t1 t2 , v  => peval_eq_bvcons_val peval_eq_bvec_val t1 t2 v
+    | t , v  => term_eq t (term_val (ty.bvec _) v).
+
+    Equations(noeqns) peval_eq_bool (t1 t2 : Term Σ ty.bool) : Term Σ ty.bool :=
+    | term_val _ v1 , term_val _ v2 => term_val ty.bool (if eq_dec v1 v2 then true else false)
+    | term_val _ v  , t2            => peval_eq_bool_val t2 v
+    | t1            , term_val _ v  => peval_eq_bool_val t1 v
+    | t1            , t2            => term_eq t1 t2.
+
+    Equations(noeqns) peval_eq_bvec {n} (t1 t2 : Term Σ (ty.bvec n)) : Term Σ ty.bool :=
+    | term_val _ v  , t2            => peval_eq_bvec_val t2 v
+    | t1            , term_val _ v  => peval_eq_bvec_val t1 v
+    | t1            , t2            => term_eq t1 t2.
+
     Equations(noeqns) peval_binop' {σ1 σ2 σ} (op : BinOp σ1 σ2 σ) (t1 : Term Σ σ1) (t2 : Term Σ σ2) : Term Σ σ :=
     | op | term_val _ v1 | term_val _ v2 := term_val σ (bop.eval op v1 v2);
     | op | t1            | t2            := term_binop op t1 t2.
+
+    Definition peval_eq {σ} : Term Σ σ → Term Σ σ → Term Σ ty.bool :=
+      match σ with
+      | ty.bool   => peval_eq_bool
+      | ty.bvec n => peval_eq_bvec
+      | σ         => peval_binop' (bop.relop bop.eq)
+      end.
+
+    Definition peval_relop {σ} (op : RelOp σ) : Term Σ σ → Term Σ σ → Term Σ ty.bool :=
+      match op with
+      | bop.eq => peval_eq
+      | op     => peval_binop' (bop.relop op)
+      end.
 
     Definition peval_binop {σ1 σ2 σ} (op : BinOp σ1 σ2 σ) :
       Term Σ σ1 → Term Σ σ2 → Term Σ σ :=
@@ -714,6 +768,7 @@ Module Type PartialEvaluationOn (Import B : Base).
       | bop.bvor   => peval_bvor
       | bop.bvapp  => peval_bvapp
       | bop.update_vector_subrange s l => peval_update_vector_subrange s l
+      | bop.relop op => peval_relop op
       | op         => peval_binop' op
       end.
 
@@ -1076,10 +1131,56 @@ Module Type PartialEvaluationOn (Import B : Base).
         end.
     Qed.
 
+    Lemma peval_eq_bool_val_sound (t : Term Σ ty.bool) (v : Val ty.bool) :
+      peval_eq_bool_val t v ≡ term_eq t (term_val ty.bool v).
+    Proof. destruct v; intros ι; cbn; now destruct (inst t ι). Qed.
+
+    Lemma peval_eq_bvec_val_sound {n} (t : Term Σ (ty.bvec n))
+      (v : Val (ty.bvec n)) :
+      peval_eq_bvec_val t v ≡ term_eq t (term_val (ty.bvec n) v).
+    Proof.
+      revert v. induction n, t using Term_bvec_rect; intros; cbn - [bv.cons]; lsolve.
+      - unfold peval_eq_bvapp_val. destruct bv.appView.
+        rewrite peval_and_sound. intros ι. cbn. rewrite IHt1, IHt2. cbn.
+        destruct (eq_dec (inst t1 ι) _), (eq_dec (inst t2 ι) _),
+          (eq_dec (bv.app _ _) _) as [Heq|Heq]; rewrite ?bv.app_inj in Heq;
+          intuition congruence.
+      - unfold peval_eq_bvcons_val. destruct bv.view.
+        rewrite peval_and_sound. intros ι. cbn - [bv.cons].
+        rewrite peval_eq_bool_val_sound, IHt1. cbn - [bv.cons].
+        destruct (eq_dec (inst t1 ι) _), (eq_dec (inst t2 ι) _),
+          (eq_dec (bv.cons _ _) _) as [Heq|Heq]; rewrite ?bv.cons_inj in Heq;
+          intuition congruence.
+    Qed.
+
+    Lemma peval_eq_bool_sound (t1 t2 : Term Σ ty.bool) :
+      peval_eq_bool t1 t2 ≡ term_eq t1 t2.
+    Proof.
+      depelim t1; depelim t2; lsolve.
+      all: rewrite peval_eq_bool_val_sound; intros ι; cbn;
+        repeat destruct eq_dec; congruence.
+    Qed.
+
+    Lemma peval_eq_bvec_sound {n} (t1 t2 : Term Σ (ty.bvec n)) :
+      peval_eq_bvec t1 t2 ≡ term_eq t1 t2.
+    Proof.
+      depelim t1; depelim t2; cbn - [peval_eq_bvec_val bv.cons];
+        rewrite ?peval_eq_bvec_val_sound; try reflexivity;
+        intros ι; cbn - [bv.cons]; repeat destruct eq_dec; congruence.
+    Qed.
+
+    Lemma peval_relop_sound {σ} (op : RelOp σ) (t1 t2 : Term Σ σ) :
+      peval_relop op t1 t2 ≡ term_binop (bop.relop op) t1 t2.
+    Proof.
+      destruct op; cbn [peval_relop]; auto using peval_binop'_sound.
+      destruct σ; cbn [peval_eq];
+        auto using peval_binop'_sound, peval_eq_bool_sound, peval_eq_bvec_sound.
+    Qed.
+
     Hint Resolve peval_binop'_sound peval_append_sound peval_and_sound
       peval_or_sound peval_plus_sound peval_bvadd_sound peval_bvand_sound
       peval_bvor_sound peval_bvapp_sound peval_update_vector_subrange_sound
-      : core.
+      peval_relop_sound : core.
 
     Lemma peval_binop_sound {σ1 σ2 σ} (op : BinOp σ1 σ2 σ) (t1 : Term Σ σ1) (t2 : Term Σ σ2) :
       peval_binop op t1 t2 ≡ term_binop op t1 t2.
