@@ -178,6 +178,21 @@ Module Type TermsOn (Import TY : Types).
               (term_bvdrop (s+l) t)
       end.
 
+    Fixpoint term_eqs_ctx {Σ Δ} (δ : Env (Term Σ) Δ) : Env (Term Σ) Δ → Term Σ ty.bool :=
+      match δ with
+      | env.nil        => fun _ => term_val ty.bool true
+      | env.snoc δ _ t => fun δ' =>
+          let (δ',t') := env.view δ' in term_and (term_eqs_ctx δ δ') (term_eq t t')
+      end.
+
+    Fixpoint term_eqs_nctx {N Σ} {Δ : NCtx N Ty} (δ : NamedEnv (Term Σ) Δ) :
+      NamedEnv (Term Σ) Δ → Term Σ ty.bool :=
+      match δ with
+      | env.nil        => fun _ => term_val ty.bool true
+      | env.snoc δ _ t => fun δ' =>
+          let (δ',t') := env.view δ' in term_and (term_eqs_nctx δ δ') (term_eq t t')
+      end.
+
   End DerivedConstructions.
 
   Section Term_rect.

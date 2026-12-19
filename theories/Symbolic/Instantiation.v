@@ -55,6 +55,8 @@ From Katamaran Require Import
      Tactics.
 
 Import stdpp.base (Equiv, equiv).
+Import stdpp.decidable (bool_decide, bool_decide_ext, bool_decide_and,
+  bool_decide_true, bool_decide_false).
 Import (notations) stdpp.base Prelude.
 Import ctx.notations.
 Import env.notations.
@@ -530,6 +532,146 @@ Module Type InstantiationOn
       term_binop (bop.relop bop.eq) (term_val ty.bool false) t ≡ term_not t.
     Proof. intro ι. cbn. now destruct (inst t ι). Qed.
 
+    Lemma term_eq_refl [Σ σ] (t : Term Σ σ) :
+      term_eq t t ≡ term_val ty.bool true.
+    Proof. intro ι; cbn. now apply bool_decide_true. Qed.
+
+    Lemma term_eq_sym [Σ σ] (s t : Term Σ σ) :
+      term_eq s t ≡ term_eq t s.
+    Proof. intro ι; cbn. now apply bool_decide_ext. Qed.
+
+    Lemma term_val_inl [Σ σ1 σ2] (v : Val σ1) :
+      term_val (Σ := Σ) (ty.sum σ1 σ2) (inl v) ≡ term_inl (term_val σ1 v).
+    Proof. easy. Qed.
+
+    Lemma term_val_inr [Σ σ1 σ2] (v : Val σ2) :
+      term_val (Σ := Σ) (ty.sum σ1 σ2) (inr v) ≡ term_inr (term_val σ2 v).
+    Proof. easy. Qed.
+
+    Lemma term_val_tuple [Σ σs] (vs : Val (ty.tuple σs)) :
+      term_val (Σ := Σ) (ty.tuple σs) vs ≡ term_tuple (lift (envrec.to_env σs vs)).
+    Proof. intro ι; cbn. now rewrite inst_lift, envrec.of_to_env. Qed.
+
+    Lemma term_val_union [Σ U] (v : Val (ty.union U)) :
+      term_val (Σ := Σ) (ty.union U) v ≡
+      let (K, v') := unionv_unfold U v in term_union U K (term_val (unionk_ty U K) v').
+    Proof.
+      intro ι; cbn. rewrite <-(unionv_fold_unfold U v) at 1.
+      now destruct unionv_unfold.
+    Qed.
+
+    Lemma term_val_record [Σ R] (v : Val (ty.record R)) :
+      term_val (Σ := Σ) (ty.record R) v ≡ term_record R (lift (recordv_unfold R v)).
+    Proof. intro ι; cbn. now rewrite inst_lift, recordv_fold_unfold. Qed.
+
+    Lemma term_eq_pair [Σ σ1 σ2] (s1 t1 : Term Σ σ1) (s2 t2 : Term Σ σ2) :
+      term_eq (term_pair s1 s2) (term_pair t1 t2) ≡ term_and (term_eq s1 t1) (term_eq s2 t2).
+    Proof.
+      intro ι; cbn. rewrite <-bool_decide_and. apply bool_decide_ext, pair_equal_spec.
+    Qed.
+
+    Lemma term_eq_cons [Σ σ] (s1 t1 : Term Σ σ) (s2 t2 : Term Σ (ty.list σ)) :
+      term_eq (term_cons s1 s2) (term_cons t1 t2) ≡ term_and (term_eq s1 t1) (term_eq s2 t2).
+    Proof. intro ι; cbn. rewrite <-bool_decide_and. apply bool_decide_ext, cons_inj. Qed.
+
+    Lemma term_eq_cons_nil [Σ σ] (t1 : Term Σ σ) (t2 : Term Σ (ty.list σ)) :
+      term_eq (term_cons t1 t2) (term_val (ty.list σ) nil) ≡ term_val ty.bool false.
+    Proof. now intro ι. Qed.
+
+    Lemma term_eq_bvapp [Σ m n] (s1 t1 : Term Σ (ty.bvec m)) (s2 t2 : Term Σ (ty.bvec n)) :
+      term_eq (term_bvapp s1 s2) (term_bvapp t1 t2) ≡ term_and (term_eq s1 t1) (term_eq s2 t2).
+    Proof. intro ι; cbn. rewrite <-bool_decide_and. apply bool_decide_ext, bv.app_inj. Qed.
+
+    Lemma term_eq_bvcons [Σ n] (s1 t1 : Term Σ ty.bool) (s2 t2 : Term Σ (ty.bvec n)) :
+      term_eq (term_bvcons s1 s2) (term_bvcons t1 t2) ≡ term_and (term_eq s1 t1) (term_eq s2 t2).
+    Proof.
+      intro ι; cbn - [bv.cons]. rewrite <-bool_decide_and. apply bool_decide_ext, bv.cons_inj.
+    Qed.
+
+    Lemma term_eq_inl [Σ σ1 σ2] (s t : Term Σ σ1) :
+      term_eq (term_inl s : Term Σ (ty.sum σ1 σ2)) (term_inl t) ≡ term_eq s t.
+    Proof. intro ι; cbn. apply bool_decide_ext, inl_inj. Qed.
+
+    Lemma term_eq_inr [Σ σ1 σ2] (s t : Term Σ σ2) :
+      term_eq (term_inr s : Term Σ (ty.sum σ1 σ2)) (term_inr t) ≡ term_eq s t.
+    Proof. intro ι; cbn. apply bool_decide_ext, inr_inj. Qed.
+
+    Lemma term_eq_inl_inr [Σ σ1 σ2] (s : Term Σ σ1) (t : Term Σ σ2) :
+      term_eq (term_inl s) (term_inr t) ≡ term_val ty.bool false.
+    Proof. now intro ι. Qed.
+
+    Lemma term_eq_inr_inl [Σ σ1 σ2] (s : Term Σ σ2) (t : Term Σ σ1) :
+      term_eq (term_inr s) (term_inl t) ≡ term_val ty.bool false.
+    Proof. now intro ι. Qed.
+
+    Lemma term_eq_not [Σ] (s t : Term Σ ty.bool) :
+      term_eq (term_not s) t ≡ term_eq s (term_not t).
+    Proof. intro ι; cbn. now destruct (inst s ι), (inst t ι). Qed.
+
+    Lemma term_eq_neg [Σ] (s t : Term Σ ty.int) :
+      term_eq (term_neg s) t ≡ term_eq s (term_neg t).
+    Proof. intro ι; cbn. apply bool_decide_ext. Lia.lia. Qed.
+
+    Lemma term_eq_signed_val [Σ n] (t : Term Σ (ty.bvec n)) (v : Val ty.int) :
+      (- 2 ^ Z.of_nat n <= 2 * v < 2 ^ Z.of_nat n)%Z →
+      term_eq (term_signed t) (term_val ty.int v) ≡ term_eq t (term_val (ty.bvec n) (bv.of_Z v)).
+    Proof. intros Hv ι; cbn. apply bool_decide_ext. now rewrite bv.signed_eq_z. Qed.
+
+    Lemma term_eq_signed_val_false [Σ n] (t : Term Σ (ty.bvec n)) (v : Val ty.int) :
+      ¬ (- 2 ^ Z.of_nat n <= 2 * v < 2 ^ Z.of_nat n)%Z →
+      term_eq (term_signed t) (term_val ty.int v) ≡ term_val ty.bool false.
+    Proof.
+      intros Hv ι; cbn. apply bool_decide_false. rewrite bv.signed_eq_z. tauto.
+    Qed.
+
+    Lemma term_eq_unsigned_val [Σ n] (t : Term Σ (ty.bvec n)) (v : Val ty.int) :
+      (0 <= v < 2 ^ Z.of_nat n)%Z →
+      term_eq (term_unsigned t) (term_val ty.int v) ≡ term_eq t (term_val (ty.bvec n) (bv.of_Z v)).
+    Proof. intros Hv ι; cbn. apply bool_decide_ext. now rewrite bv.unsigned_eq_z. Qed.
+
+    Lemma term_eq_unsigned_val_false [Σ n] (t : Term Σ (ty.bvec n)) (v : Val ty.int) :
+      ¬ (0 <= v < 2 ^ Z.of_nat n)%Z →
+      term_eq (term_unsigned t) (term_val ty.int v) ≡ term_val ty.bool false.
+    Proof.
+      intros Hv ι; cbn. apply bool_decide_false. rewrite bv.unsigned_eq_z. tauto.
+    Qed.
+
+    Lemma term_eq_tuple [Σ σs] (ss ts : Env (Term Σ) σs) :
+      term_eq (term_tuple ss) (term_tuple ts) ≡ term_eqs_ctx ss ts.
+    Proof.
+      induction ss; env.destroy ts; cbn.
+      - now intro ι.
+      - rewrite <-IHss. intro ι; cbn.
+        rewrite <-bool_decide_and. apply bool_decide_ext, pair_equal_spec.
+    Qed.
+
+    Lemma term_eq_union [Σ U] (K : unionk U) (s t : Term Σ (unionk_ty U K)) :
+      term_eq (term_union U K s) (term_union U K t) ≡ term_eq s t.
+    Proof.
+      intro ι; cbn. apply bool_decide_ext. rewrite unionv_fold_inj.
+      split; [apply Eqdep_dec.inj_pair2_eq_dec, eq_dec|now intros ->].
+    Qed.
+
+    Lemma term_eq_union_neq [Σ U] (K1 K2 : unionk U)
+      (s : Term Σ (unionk_ty U K1)) (t : Term Σ (unionk_ty U K2)) :
+      K1 ≠ K2 → term_eq (term_union U K1 s) (term_union U K2 t) ≡ term_val ty.bool false.
+    Proof.
+      intros HK ι; cbn. apply bool_decide_false.
+      rewrite unionv_fold_inj. injection 1. congruence.
+    Qed.
+
+    Lemma term_eq_record [Σ R] (ss ts : NamedEnv (Term Σ) (recordf_ty R)) :
+      term_eq (term_record R ss) (term_record R ts) ≡ term_eqs_nctx ss ts.
+    Proof.
+      intro ι; cbn.
+      transitivity (bool_decide (inst ss ι = inst ts ι :> NamedEnv Val (recordf_ty R))).
+      { apply bool_decide_ext, recordv_fold_inj. }
+      generalize (recordf_ty R) ss ts; clear. intros Δ ss ts.
+      induction ss; env.destroy ts; cbn; [easy|].
+      rewrite <-IHss, <-bool_decide_and.
+      apply bool_decide_ext, (env.inversion_eq_snoc (D := fun b => Val (type b))).
+    Qed.
+
     Lemma term_not_or {Σ} {t1 t2 : Term Σ ty.bool} :
       term_not (term_binop bop.or t1 t2) ≡
         term_binop bop.and (term_not t1) (term_not t2).
@@ -820,6 +962,142 @@ Module Type InstantiationOn
         (term_get_tuple s).
     Proof.
       now constructor.
+    Qed.
+
+    Lemma term_get_pair_sound {Σ σ1 σ2} (t : Term Σ (ty.prod σ1 σ2)) :
+      option.wlp (fun '(t1,t2) => t ≡ term_pair t1 t2) (term_get_pair t).
+    Proof. destruct (term_get_pair_spec t) as [[t1 t2] H|]; constructor; exact H. Qed.
+
+    Lemma term_get_sum_sound {Σ σ1 σ2} (t : Term Σ (ty.sum σ1 σ2)) :
+      option.wlp
+        (fun r => match r with
+                  | inl t1 => t ≡ term_inl t1
+                  | inr t2 => t ≡ term_inr t2
+                  end)
+        (term_get_sum t).
+    Proof. destruct (term_get_sum_spec t) as [[t1|t2] H|]; constructor; exact H. Qed.
+
+    Lemma term_get_list_sound {Σ σ} (t : Term Σ (ty.list σ)) :
+      option.wlp
+        (fun r => match r with
+                  | inl (t1,t2) => t ≡ term_cons t1 t2
+                  | inr _       => t ≡ term_val (ty.list σ) nil
+                  end)
+        (term_get_list t).
+    Proof. destruct (term_get_list_spec t) as [[[t1 t2]|[]] H|]; constructor; exact H. Qed.
+
+    Lemma term_get_union_sound {Σ U} (t : Term Σ (ty.union U)) :
+      option.wlp (fun '(existT K t') => t ≡ term_union U K t') (term_get_union t).
+    Proof. destruct (term_get_union_spec t) as [[K t'] H|]; constructor; exact H. Qed.
+
+    Lemma term_get_record_sound {Σ R} (t : Term Σ (ty.record R)) :
+      option.wlp (fun ts => t ≡ term_record R ts) (term_get_record t).
+    Proof. destruct (term_get_record_spec t) as [ts H|]; constructor; exact H. Qed.
+
+    Equations(noeqns) term_get_not {Σ} (t : Term Σ ty.bool) : option (Term Σ ty.bool) :=
+    | term_unop uop.not t => Some t
+    | _                   => None.
+
+    Lemma term_get_not_sound {Σ} (t : Term Σ ty.bool) :
+      option.wlp (fun t' => t ≡ term_not t') (term_get_not t).
+    Proof. destruct t using Term_bool_case; now constructor. Qed.
+
+    Definition term_get_bvapp' {Σ m n} k (t : Term Σ (ty.bvec k)) :
+      m + n = k → option (Term Σ (ty.bvec m) * Term Σ (ty.bvec n)) :=
+      Term_bvec_case
+        (fun k _ => m + n = k → option (Term Σ (ty.bvec m) * Term Σ (ty.bvec n)))
+        (fun (*var*) _ _ _ _ => None)
+        (fun (*val*) _ _ _ => None)
+        (fun (*bvadd*) _ _ _ _ => None)
+        (fun (*bvsub*) _ _ _ _ => None)
+        (fun (*bvmul*) _ _ _ _ => None)
+        (fun (*bvand*) _ _ _ _ => None)
+        (fun (*bvor*) _ _ _ _ => None)
+        (fun (*bvxor*) _ _ _ _ => None)
+        (fun (*shiftr*) _ _ _ _ _ => None)
+        (fun (*shiftl*) _ _ _ _ _ => None)
+        (fun (*bvapp*) m' n' =>
+           match eq_dec m m' with
+           | left em =>
+               match em with
+               | eq_refl =>
+                   fun t1 t2 e =>
+                     Some (t1, eq_rect_r (fun l => Term Σ (ty.bvec l)) t2
+                                 (transparent.nat_add_cancel_l n n' m e))
+               end
+           | right _ => fun _ _ _ => None
+           end)
+        (fun (*bvcons*) _ _ _ _ => None)
+        (fun (*update_vector_subrange*) _ _ _ _ _ _ _ => None)
+        (fun (*bvnot*) _ _ _ => None)
+        (fun (*negate*) _ _ _ => None)
+        (fun (*sext*) _ _ _ _ _ => None)
+        (fun (*zext*) _ _ _ _ _ => None)
+        (fun (*get_slice_int*) _ _ _ => None)
+        (fun (*truncate*) _ _ _ _ _ => None)
+        (fun (*vector_subrange*) _ _ _ _ _ _ => None)
+        (fun (*bvdrop*) _ _ _ _ => None)
+        (fun (*bvtake*) _ _ _ _ => None)
+        t.
+
+    Definition term_get_bvapp {Σ m n} (t : Term Σ (ty.bvec (m + n))) :
+      option (Term Σ (ty.bvec m) * Term Σ (ty.bvec n)) :=
+      term_get_bvapp' t eq_refl.
+
+    Lemma term_get_bvapp_sound {Σ m n} (t : Term Σ (ty.bvec (m + n))) :
+      option.wlp (fun '(t1,t2) => t ≡ term_bvapp t1 t2) (term_get_bvapp t).
+    Proof.
+      enough (∀ k (t : Term Σ (ty.bvec k)) (e : m + n = k),
+                 option.wlp
+                   (fun '(t1,t2) => eq_rect_r (fun l => Term Σ (ty.bvec l)) t e ≡ term_bvapp t1 t2)
+                   (term_get_bvapp' t e)) as H by apply (H _ t eq_refl).
+      intros k t' e. destruct k, t' using Term_bvec_case; cbn; try constructor.
+      destruct eq_dec as [<-|]; [|constructor].
+      destruct transparent.nat_add_cancel_l, (uip eq_refl e). now constructor.
+    Qed.
+
+    Definition term_get_bvcons' {Σ n} k (t : Term Σ (ty.bvec k)) :
+      S n = k → option (Term Σ ty.bool * Term Σ (ty.bvec n)) :=
+      Term_bvec_case
+        (fun k _ => S n = k → option (Term Σ ty.bool * Term Σ (ty.bvec n)))
+        (fun (*var*) _ _ _ _ => None)
+        (fun (*val*) _ _ _ => None)
+        (fun (*bvadd*) _ _ _ _ => None)
+        (fun (*bvsub*) _ _ _ _ => None)
+        (fun (*bvmul*) _ _ _ _ => None)
+        (fun (*bvand*) _ _ _ _ => None)
+        (fun (*bvor*) _ _ _ _ => None)
+        (fun (*bvxor*) _ _ _ _ => None)
+        (fun (*shiftr*) _ _ _ _ _ => None)
+        (fun (*shiftl*) _ _ _ _ _ => None)
+        (fun (*bvapp*) _ _ _ _ _ => None)
+        (fun (*bvcons*) n' t1 t2 e =>
+           Some (t1, eq_rect_r (fun l => Term Σ (ty.bvec l)) t2 (eq_add_S n n' e)))
+        (fun (*update_vector_subrange*) _ _ _ _ _ _ _ => None)
+        (fun (*bvnot*) _ _ _ => None)
+        (fun (*negate*) _ _ _ => None)
+        (fun (*sext*) _ _ _ _ _ => None)
+        (fun (*zext*) _ _ _ _ _ => None)
+        (fun (*get_slice_int*) _ _ _ => None)
+        (fun (*truncate*) _ _ _ _ _ => None)
+        (fun (*vector_subrange*) _ _ _ _ _ _ => None)
+        (fun (*bvdrop*) _ _ _ _ => None)
+        (fun (*bvtake*) _ _ _ _ => None)
+        t.
+
+    Definition term_get_bvcons {Σ n} (t : Term Σ (ty.bvec (S n))) :
+      option (Term Σ ty.bool * Term Σ (ty.bvec n)) :=
+      term_get_bvcons' t eq_refl.
+
+    Lemma term_get_bvcons_sound {Σ n} (t : Term Σ (ty.bvec (S n))) :
+      option.wlp (fun '(t1,t2) => t ≡ term_bvcons t1 t2) (term_get_bvcons t).
+    Proof.
+      enough (∀ k (t : Term Σ (ty.bvec k)) (e : S n = k),
+                 option.wlp
+                   (fun '(t1,t2) => eq_rect_r (fun l => Term Σ (ty.bvec l)) t e ≡ term_bvcons t1 t2)
+                   (term_get_bvcons' t e)) as H by apply (H _ t eq_refl).
+      intros k t' e. destruct k, t' using Term_bvec_case; cbn; try constructor.
+      dependent elimination e. now constructor.
     Qed.
 
   End Utils.

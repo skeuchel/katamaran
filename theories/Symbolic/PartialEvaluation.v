@@ -48,6 +48,7 @@ From Katamaran Require Import
      Syntax.Terms.
 
 Import (notations) stdpp.base.
+Import stdpp.decidable (bool_decide).
 Import ctx.notations.
 Import env.notations.
 
@@ -698,9 +699,297 @@ Module Type PartialEvaluationOn (Import B : Base).
       end.
     #[global] Arguments peval_update_vector_subrange {n} s l {p}.
 
+    Equations(noeqns) peval_not (t : Term Σ ty.bool) : Term Σ ty.bool :=
+    | term_val _ v                    => term_val ty.bool (negb v)
+    | term_binop bop.and t1 t2        => term_binop bop.or (peval_not t1) (peval_not t2)
+    | term_binop bop.or t1 t2         => term_binop bop.and (peval_not t1) (peval_not t2)
+    | term_binop (bop.relop op) t1 t2 => term_relop_neg op t1 t2
+    | term_unop uop.not t             => t
+    | t                               => term_unop uop.not t.
+
+    (* [t = v] for a value [v], decomposed along [t] as in the solver's
+       [simplify_eq_val]. *)
+    Definition peval_eq_bool_val (t : Term Σ ty.bool) (v : Val ty.bool) :
+      Term Σ ty.bool := if v then t else peval_not t.
+
+    Definition peval_eq_val_default {σ} (t : Term Σ σ) (v : Val σ) :
+      Term Σ ty.bool := term_eq t (term_val σ v).
+
+    Section WithPevalEqVal.
+
+      Variable peval_eq_val : ∀ [σ], Term Σ σ → Val σ → Term Σ ty.bool.
+
+      Definition peval_eq_pair_val {σ1 σ2} (t1 : Term Σ σ1) (t2 : Term Σ σ2)
+        (v : Val (ty.prod σ1 σ2)) : Term Σ ty.bool :=
+        let (v1,v2) := v in peval_and (peval_eq_val t1 v1) (peval_eq_val t2 v2).
+
+      Definition peval_eq_cons_val {σ} (t1 : Term Σ σ) (t2 : Term Σ (ty.list σ))
+        (v : Val (ty.list σ)) : Term Σ ty.bool :=
+        match v with
+        | nil        => term_val ty.bool false
+        | cons v1 v2 => peval_and (peval_eq_val t1 v1) (peval_eq_val t2 v2)
+        end.
+
+      Definition peval_eq_bvapp_val {m n} (t1 : Term Σ (ty.bvec m))
+        (t2 : Term Σ (ty.bvec n)) (v : Val (ty.bvec (m + n))) : Term Σ ty.bool :=
+        let (v1,v2) := bv.appView m n v in
+        peval_and (peval_eq_val t1 v1) (peval_eq_val t2 v2).
+
+      Definition peval_eq_bvcons_val {n} (t1 : Term Σ ty.bool)
+        (t2 : Term Σ (ty.bvec n)) (v : Val (ty.bvec (S n))) : Term Σ ty.bool :=
+        let (v1,v2) := bv.view v in
+        peval_and (peval_eq_bool_val t1 v1) (peval_eq_val t2 v2).
+
+      Definition peval_eq_inl_val {σ1 σ2} (t : Term Σ σ1)
+        (v : Val (ty.sum σ1 σ2)) : Term Σ ty.bool :=
+        match v with
+        | inl v1 => peval_eq_val t v1
+        | inr _  => term_val ty.bool false
+        end.
+
+      Definition peval_eq_inr_val {σ1 σ2} (t : Term Σ σ2)
+        (v : Val (ty.sum σ1 σ2)) : Term Σ ty.bool :=
+        match v with
+        | inl _  => term_val ty.bool false
+        | inr v2 => peval_eq_val t v2
+        end.
+
+      Definition peval_eq_neg_val (t : Term Σ ty.int) (v : Val ty.int) :
+        Term Σ ty.bool := peval_eq_val t (- v)%Z.
+
+      Definition peval_eq_signed_val {n} (t : Term Σ (ty.bvec n))
+        (v : Val ty.int) : Term Σ ty.bool :=
+        if ((- 2 ^ (Z.of_nat n) <=? 2 * v) && (2 * v <? 2 ^ Z.of_nat n))%Z
+        then peval_eq_val t (bv.of_Z v)
+        else term_val ty.bool false.
+
+      Definition peval_eq_unsigned_val {n} (t : Term Σ (ty.bvec n))
+        (v : Val ty.int) : Term Σ ty.bool :=
+        if ((0 <=? v) && (v <? 2 ^ Z.of_nat n))%Z
+        then peval_eq_val t (bv.of_Z v)
+        else term_val ty.bool false.
+
+      Fixpoint peval_eqs_ctx_val {Δ} (ts : Env (Term Σ) Δ) :
+        Env Val Δ → Term Σ ty.bool :=
+        match ts with
+        | env.nil         => fun _ => term_val ty.bool true
+        | env.snoc ts _ t => fun vs =>
+            let (vs,v) := env.view vs in
+            peval_and (peval_eqs_ctx_val ts vs) (peval_eq_val t v)
+        end.
+
+      Fixpoint peval_eqs_nctx_val {N} {Δ : NCtx N Ty} (ts : NamedEnv (Term Σ) Δ) :
+        NamedEnv Val Δ → Term Σ ty.bool :=
+        match ts with
+        | env.nil         => fun _ => term_val ty.bool true
+        | env.snoc ts _ t => fun vs =>
+            let (vs,v) := env.view vs in
+            peval_and (peval_eqs_nctx_val ts vs) (peval_eq_val t v)
+        end.
+
+      Definition peval_eq_tuple_val {σs} (ts : Env (Term Σ) σs)
+        (v : Val (ty.tuple σs)) : Term Σ ty.bool :=
+        peval_eqs_ctx_val ts (envrec.to_env σs v).
+
+      Definition peval_eq_union_val {U K} (t : Term Σ (unionk_ty U K))
+        (v : Val (ty.union U)) : Term Σ ty.bool :=
+        let (K', v') := unionv_unfold U v in
+        match eq_dec K K' with
+        | left p  => peval_eq_val t (eq_rect_r (fun K => Val (unionk_ty U K)) v' p)
+        | right _ => term_val ty.bool false
+        end.
+
+      Definition peval_eq_record_val {R} (ts : NamedEnv (Term Σ) (recordf_ty R))
+        (v : Val (ty.record R)) : Term Σ ty.bool :=
+        peval_eqs_nctx_val ts (recordv_unfold R v).
+
+      Definition peval_eq_binop_val {σ1 σ2 σ} (op : BinOp σ1 σ2 σ) :
+        Term Σ σ1 → Term Σ σ2 → Val σ → Term Σ ty.bool :=
+        match op with
+        | bop.and      => fun t1 t2 => peval_eq_bool_val (term_and t1 t2)
+        | bop.or       => fun t1 t2 => peval_eq_bool_val (term_or t1 t2)
+        | bop.pair     => peval_eq_pair_val
+        | bop.cons     => peval_eq_cons_val
+        | bop.bvapp    => peval_eq_bvapp_val
+        | bop.bvcons   => peval_eq_bvcons_val
+        | bop.relop op => fun t1 t2 => peval_eq_bool_val (term_binop (bop.relop op) t1 t2)
+        | op           => fun t1 t2 => peval_eq_val_default (term_binop op t1 t2)
+        end.
+
+      Definition peval_eq_unop_val {σ1 σ2} (op : UnOp σ1 σ2) :
+        Term Σ σ1 → Val σ2 → Term Σ ty.bool :=
+        match op with
+        | uop.inl      => peval_eq_inl_val
+        | uop.inr      => peval_eq_inr_val
+        | uop.neg      => peval_eq_neg_val
+        | uop.not      => fun t => peval_eq_bool_val (term_not t)
+        | uop.signed   => peval_eq_signed_val
+        | uop.unsigned => peval_eq_unsigned_val
+        | op           => fun t => peval_eq_val_default (term_unop op t)
+        end.
+
+    End WithPevalEqVal.
+
+    Fixpoint peval_eq_val [σ] (t : Term Σ σ) : Val σ → Term Σ ty.bool :=
+      match t in Term _ σ return Val σ → Term Σ ty.bool with
+      | term_var_in xIn     => peval_eq_val_default (term_var_in xIn)
+      | term_val _ v1       => fun v2 => term_val ty.bool (bool_decide (v1 = v2))
+      | term_binop op t1 t2 => peval_eq_binop_val peval_eq_val op t1 t2
+      | term_unop op t1     => peval_eq_unop_val peval_eq_val op t1
+      | term_tuple ts       => peval_eq_tuple_val peval_eq_val ts
+      | term_union U K t1   => peval_eq_union_val peval_eq_val t1
+      | term_record R ts    => peval_eq_record_val peval_eq_val ts
+      end.
+
+    (* [t1 = t2], decomposed along both terms as in the solver's
+       [simplify_eq]. The other side is matched with the [term_get_*] views. *)
+    Definition peval_eq_default {σ} (t1 t2 : Term Σ σ) : Term Σ ty.bool :=
+      match term_get_val t2 with
+      | Some v => peval_eq_val t1 v
+      | None   => if Term_eqb t1 t2 then term_val ty.bool true else term_eq t1 t2
+      end.
+
+    Section WithPevalEq.
+
+      Variable peval_eq : ∀ [σ], Term Σ σ → Term Σ σ → Term Σ ty.bool.
+
+      Definition peval_eq_pair {σ1 σ2} (t1 : Term Σ σ1) (t2 : Term Σ σ2)
+        (t : Term Σ (ty.prod σ1 σ2)) : Term Σ ty.bool :=
+        match term_get_pair t with
+        | Some (t1',t2') => peval_and (peval_eq t1 t1') (peval_eq t2 t2')
+        | None           => peval_eq_default (term_pair t1 t2) t
+        end.
+
+      Definition peval_eq_cons {σ} (t1 : Term Σ σ) (t2 : Term Σ (ty.list σ))
+        (t : Term Σ (ty.list σ)) : Term Σ ty.bool :=
+        match term_get_list t with
+        | Some (inl (t1',t2')) => peval_and (peval_eq t1 t1') (peval_eq t2 t2')
+        | Some (inr _)         => term_val ty.bool false
+        | None                 => peval_eq_default (term_cons t1 t2) t
+        end.
+
+      Definition peval_eq_bvapp {m n} (t1 : Term Σ (ty.bvec m))
+        (t2 : Term Σ (ty.bvec n)) (t : Term Σ (ty.bvec (m + n))) : Term Σ ty.bool :=
+        match term_get_bvapp t with
+        | Some (t1',t2') => peval_and (peval_eq t1 t1') (peval_eq t2 t2')
+        | None           => peval_eq_default (term_bvapp t1 t2) t
+        end.
+
+      Definition peval_eq_bvcons {n} (t1 : Term Σ ty.bool)
+        (t2 : Term Σ (ty.bvec n)) (t : Term Σ (ty.bvec (S n))) : Term Σ ty.bool :=
+        match term_get_bvcons t with
+        | Some (t1',t2') => peval_and (peval_eq t1 t1') (peval_eq t2 t2')
+        | None           => peval_eq_default (term_bvcons t1 t2) t
+        end.
+
+      Definition peval_eq_inl {σ1 σ2} (t1 : Term Σ σ1)
+        (t : Term Σ (ty.sum σ1 σ2)) : Term Σ ty.bool :=
+        match term_get_sum t with
+        | Some (inl t1') => peval_eq t1 t1'
+        | Some (inr _)   => term_val ty.bool false
+        | None           => peval_eq_default (term_inl t1) t
+        end.
+
+      Definition peval_eq_inr {σ1 σ2} (t2 : Term Σ σ2)
+        (t : Term Σ (ty.sum σ1 σ2)) : Term Σ ty.bool :=
+        match term_get_sum t with
+        | Some (inl _)   => term_val ty.bool false
+        | Some (inr t2') => peval_eq t2 t2'
+        | None           => peval_eq_default (term_inr t2) t
+        end.
+
+      Definition peval_eq_not (t1 t : Term Σ ty.bool) : Term Σ ty.bool :=
+        match term_get_not t with
+        | Some t1' => peval_eq t1 t1'
+        | None     => peval_eq_default (term_not t1) t
+        end.
+
+      Fixpoint peval_eqs_ctx {Δ} (δ : Env (Term Σ) Δ) :
+        Env (Term Σ) Δ → Term Σ ty.bool :=
+        match δ with
+        | env.nil        => fun _ => term_val ty.bool true
+        | env.snoc δ _ t => fun δ' =>
+            let (δ',t') := env.view δ' in
+            peval_and (peval_eqs_ctx δ δ') (peval_eq t t')
+        end.
+
+      Fixpoint peval_eqs_nctx {N} {Δ : NCtx N Ty} (δ : NamedEnv (Term Σ) Δ) :
+        NamedEnv (Term Σ) Δ → Term Σ ty.bool :=
+        match δ with
+        | env.nil        => fun _ => term_val ty.bool true
+        | env.snoc δ _ t => fun δ' =>
+            let (δ',t') := env.view δ' in
+            peval_and (peval_eqs_nctx δ δ') (peval_eq t t')
+        end.
+
+      Definition peval_eq_tuple {σs} (ts : Env (Term Σ) σs)
+        (t : Term Σ (ty.tuple σs)) : Term Σ ty.bool :=
+        Term_tuple_case (fun _ => Term Σ ty.bool)
+          (fun (*var*) _ _    => peval_eq_default (term_tuple ts) t)
+          (fun (*val*) _      => peval_eq_default (term_tuple ts) t)
+          (fun (*tuple*) ts' => peval_eqs_ctx ts ts')
+          t.
+
+      Definition peval_eq_union {U K} (t1 : Term Σ (unionk_ty U K))
+        (t : Term Σ (ty.union U)) : Term Σ ty.bool :=
+        match term_get_union t with
+        | Some (existT K' t1') =>
+            match eq_dec K K' with
+            | left p  => peval_eq t1 (eq_rect_r (fun K => Term Σ (unionk_ty U K)) t1' p)
+            | right _ => term_val ty.bool false
+            end
+        | None => peval_eq_default (term_union U K t1) t
+        end.
+
+      Definition peval_eq_record {R} (ts : NamedEnv (Term Σ) (recordf_ty R))
+        (t : Term Σ (ty.record R)) : Term Σ ty.bool :=
+        match term_get_record t with
+        | Some ts' => peval_eqs_nctx ts ts'
+        | None     => peval_eq_default (term_record R ts) t
+        end.
+
+      Definition peval_eq_binop {σ1 σ2 σ} (op : BinOp σ1 σ2 σ) :
+        Term Σ σ1 → Term Σ σ2 → Term Σ σ → Term Σ ty.bool :=
+        match op with
+        | bop.pair   => peval_eq_pair
+        | bop.cons   => peval_eq_cons
+        | bop.bvapp  => peval_eq_bvapp
+        | bop.bvcons => peval_eq_bvcons
+        | op         => fun t1 t2 => peval_eq_default (term_binop op t1 t2)
+        end.
+
+      Definition peval_eq_unop {σ1 σ2} (op : UnOp σ1 σ2) :
+        Term Σ σ1 → Term Σ σ2 → Term Σ ty.bool :=
+        match op with
+        | uop.inl => peval_eq_inl
+        | uop.inr => peval_eq_inr
+        | uop.not => peval_eq_not
+        | op      => fun t1 => peval_eq_default (term_unop op t1)
+        end.
+
+    End WithPevalEq.
+
+    Fixpoint peval_eq [σ] (tl tr : Term Σ σ) {struct tl} : Term Σ ty.bool :=
+      match tl in Term _ σ return Term Σ σ → Term Σ ty.bool with
+      | term_var_in xIn     => peval_eq_default (term_var_in xIn)
+      | term_val _ v        => fun tr => peval_eq_val tr v
+      | term_binop op t1 t2 => peval_eq_binop peval_eq op t1 t2
+      | term_unop op t1     => peval_eq_unop peval_eq op t1
+      | term_tuple ts       => peval_eq_tuple peval_eq ts
+      | term_union U K t1   => peval_eq_union peval_eq t1
+      | term_record R ts    => peval_eq_record peval_eq ts
+      end tr.
+
     Equations(noeqns) peval_binop' {σ1 σ2 σ} (op : BinOp σ1 σ2 σ) (t1 : Term Σ σ1) (t2 : Term Σ σ2) : Term Σ σ :=
     | op | term_val _ v1 | term_val _ v2 := term_val σ (bop.eval op v1 v2);
     | op | t1            | t2            := term_binop op t1 t2.
+
+    Definition peval_relop {σ} (op : RelOp σ) : Term Σ σ → Term Σ σ → Term Σ ty.bool :=
+      match op with
+      | bop.eq    => fun t1 t2 => peval_eq t1 t2
+      | bop.neq   => fun t1 t2 => peval_not (peval_eq t1 t2)
+      | op        => peval_binop' (bop.relop op)
+      end.
 
     Definition peval_binop {σ1 σ2 σ} (op : BinOp σ1 σ2 σ) :
       Term Σ σ1 → Term Σ σ2 → Term Σ σ :=
@@ -714,6 +1003,7 @@ Module Type PartialEvaluationOn (Import B : Base).
       | bop.bvor   => peval_bvor
       | bop.bvapp  => peval_bvapp
       | bop.update_vector_subrange s l => peval_update_vector_subrange s l
+      | bop.relop op => peval_relop op
       | op         => peval_binop' op
       end.
 
@@ -1076,21 +1366,315 @@ Module Type PartialEvaluationOn (Import B : Base).
         end.
     Qed.
 
+    Lemma peval_not_sound (t : Term Σ ty.bool) :
+      peval_not t ≡ term_unop uop.not t.
+    Proof. induction t using Term_bool_ind; lsolve; now apply proper_term_binop. Qed.
+
+    Lemma peval_eq_bool_val_sound (t : Term Σ ty.bool) v :
+      peval_eq_bool_val t v ≡ term_eq t (term_val ty.bool v).
+    Proof.
+      destruct v; cbn; [now rewrite term_eq_true_r|now rewrite peval_not_sound, term_eq_false_r].
+    Qed.
+
+    Lemma peval_eq_val_default_sound {σ} (t : Term Σ σ) v :
+      peval_eq_val_default t v ≡ term_eq t (term_val σ v).
+    Proof. easy. Qed.
+
+    Section PevalEqValSound.
+
+      Context (f : ∀ [σ], Term Σ σ → Val σ → Term Σ ty.bool).
+
+      (* [f t v] decides [t = v] for all [v]. *)
+      #[local] Abbreviation OK t := (∀ v, f t%term v ≡ term_eq t (term_val _ v)).
+
+      Lemma peval_eq_pair_val_sound {σ1 σ2} (t1 : Term Σ σ1) (t2 : Term Σ σ2) v :
+        OK t1 → OK t2 →
+        peval_eq_pair_val f t1 t2 v ≡ term_eq (term_pair t1 t2) (term_val _ v).
+      Proof.
+        intros H1 H2; destruct v as [v1 v2]; cbn.
+        now rewrite peval_and_sound, H1, H2, <-term_eq_pair, term_binop_val.
+      Qed.
+
+      Lemma peval_eq_cons_val_sound {σ} (t1 : Term Σ σ) (t2 : Term Σ (ty.list σ)) v :
+        OK t1 → OK t2 →
+        peval_eq_cons_val f t1 t2 v ≡ term_eq (term_cons t1 t2) (term_val _ v).
+      Proof.
+        intros H1 H2; destruct v as [|v1 v2]; cbn.
+        - now rewrite term_eq_cons_nil.
+        - now rewrite peval_and_sound, H1, H2, <-term_eq_cons, term_binop_val.
+      Qed.
+
+      Lemma peval_eq_bvapp_val_sound {m n} (t1 : Term Σ (ty.bvec m))
+        (t2 : Term Σ (ty.bvec n)) v :
+        OK t1 → OK t2 →
+        peval_eq_bvapp_val f t1 t2 v ≡ term_eq (term_bvapp t1 t2) (term_val _ v).
+      Proof.
+        intros H1 H2; unfold peval_eq_bvapp_val. destruct bv.appView.
+        now rewrite peval_and_sound, H1, H2, <-term_eq_bvapp, term_binop_val.
+      Qed.
+
+      Lemma peval_eq_bvcons_val_sound {n} (t1 : Term Σ ty.bool)
+        (t2 : Term Σ (ty.bvec n)) v :
+        OK t2 →
+        peval_eq_bvcons_val f t1 t2 v ≡ term_eq (term_bvcons t1 t2) (term_val _ v).
+      Proof.
+        intros H2; unfold peval_eq_bvcons_val. destruct bv.view.
+        now rewrite peval_and_sound, peval_eq_bool_val_sound, H2, <-term_eq_bvcons,
+          term_binop_val.
+      Qed.
+
+      Lemma peval_eq_inl_val_sound {σ1 σ2} (t : Term Σ σ1) (v : Val (ty.sum σ1 σ2)) :
+        OK t → peval_eq_inl_val f t v ≡ term_eq (term_inl t) (term_val _ v).
+      Proof.
+        intros H; destruct v as [v|v]; cbn.
+        - now rewrite H, term_val_inl, term_eq_inl.
+        - now rewrite term_val_inr, term_eq_inl_inr.
+      Qed.
+
+      Lemma peval_eq_inr_val_sound {σ1 σ2} (t : Term Σ σ2) (v : Val (ty.sum σ1 σ2)) :
+        OK t → peval_eq_inr_val f t v ≡ term_eq (term_inr t) (term_val _ v).
+      Proof.
+        intros H; destruct v as [v|v]; cbn.
+        - now rewrite term_val_inl, term_eq_inr_inl.
+        - now rewrite H, term_val_inr, term_eq_inr.
+      Qed.
+
+      Lemma peval_eq_neg_val_sound (t : Term Σ ty.int) v :
+        OK t → peval_eq_neg_val f t v ≡ term_eq (term_neg t) (term_val ty.int v).
+      Proof.
+        intros H; unfold peval_eq_neg_val.
+        now rewrite H, term_eq_neg, term_unop_val.
+      Qed.
+
+      Lemma peval_eq_signed_val_sound {n} (t : Term Σ (ty.bvec n)) v :
+        OK t → peval_eq_signed_val f t v ≡ term_eq (term_signed t) (term_val ty.int v).
+      Proof.
+        intros H; unfold peval_eq_signed_val.
+        destruct (Z.leb_spec (- 2 ^ Z.of_nat n) (2 * v)),
+          (Z.ltb_spec (2 * v) (2 ^ Z.of_nat n)); cbn [andb];
+          [rewrite H, term_eq_signed_val by lia
+          |rewrite term_eq_signed_val_false by lia..];
+          reflexivity.
+      Qed.
+
+      Lemma peval_eq_unsigned_val_sound {n} (t : Term Σ (ty.bvec n)) v :
+        OK t → peval_eq_unsigned_val f t v ≡ term_eq (term_unsigned t) (term_val ty.int v).
+      Proof.
+        intros H; unfold peval_eq_unsigned_val.
+        destruct (Z.leb_spec 0 v), (Z.ltb_spec v (2 ^ Z.of_nat n)); cbn [andb];
+          [rewrite H, term_eq_unsigned_val by lia
+          |rewrite term_eq_unsigned_val_false by lia..];
+          reflexivity.
+      Qed.
+
+      Lemma peval_eqs_ctx_val_sound {Δ} (ts : Env (Term Σ) Δ) (vs : Env Val Δ) :
+        env.All (fun _ t => OK t) ts →
+        peval_eqs_ctx_val f ts vs ≡ term_eqs_ctx ts (lift vs).
+      Proof.
+        intros IH. induction IH; env.destroy vs; cbn - [peval_and]; [reflexivity|].
+        now rewrite peval_and_sound, IHIH, q.
+      Qed.
+
+      Lemma peval_eqs_nctx_val_sound {N} {Δ : NCtx N Ty} (ts : NamedEnv (Term Σ) Δ)
+        (vs : NamedEnv Val Δ) :
+        env.All (fun _ t => OK t) ts →
+        peval_eqs_nctx_val f ts vs ≡ term_eqs_nctx ts (lift vs).
+      Proof.
+        intros IH. induction IH; env.destroy vs; cbn - [peval_and]; [reflexivity|].
+        now rewrite peval_and_sound, IHIH, q.
+      Qed.
+
+      Lemma peval_eq_tuple_val_sound {σs} (ts : Env (Term Σ) σs) v :
+        env.All (fun _ t => OK t) ts →
+        peval_eq_tuple_val f ts v ≡ term_eq (term_tuple ts) (term_val _ v).
+      Proof.
+        intros IH; unfold peval_eq_tuple_val.
+        rewrite term_val_tuple, term_eq_tuple. now apply peval_eqs_ctx_val_sound.
+      Qed.
+
+      Lemma peval_eq_union_val_sound {U K} (t : Term Σ (unionk_ty U K)) v :
+        OK t → peval_eq_union_val f t v ≡ term_eq (term_union U K t) (term_val _ v).
+      Proof.
+        intros H; unfold peval_eq_union_val.
+        rewrite term_val_union. destruct unionv_unfold as [K' v'].
+        destruct eq_dec as [<-|].
+        - now rewrite H, term_eq_union.
+        - now rewrite term_eq_union_neq.
+      Qed.
+
+      Lemma peval_eq_record_val_sound {R} (ts : NamedEnv (Term Σ) (recordf_ty R)) v :
+        env.All (fun _ t => OK t) ts →
+        peval_eq_record_val f ts v ≡ term_eq (term_record R ts) (term_val _ v).
+      Proof.
+        intros IH; unfold peval_eq_record_val.
+        rewrite term_val_record, term_eq_record. now apply peval_eqs_nctx_val_sound.
+      Qed.
+
+    End PevalEqValSound.
+
+    Create HintDb peval_eq.
+    #[local] Hint Resolve peval_eq_bool_val_sound peval_eq_val_default_sound
+      peval_eq_pair_val_sound peval_eq_cons_val_sound peval_eq_bvapp_val_sound
+      peval_eq_bvcons_val_sound peval_eq_inl_val_sound peval_eq_inr_val_sound
+      peval_eq_neg_val_sound peval_eq_signed_val_sound peval_eq_unsigned_val_sound
+      peval_eq_tuple_val_sound peval_eq_union_val_sound peval_eq_record_val_sound
+      : peval_eq.
+
+    Lemma peval_eq_val_sound {σ} (t : Term Σ σ) v :
+      peval_eq_val t v ≡ term_eq t (term_val σ v).
+    Proof.
+      revert v; induction t; cbn [peval_eq_val]; try destruct op;
+        cbn [peval_eq_binop_val peval_eq_unop_val]; auto with peval_eq.
+      intros w; cbn. now rewrite term_binop_val.
+    Qed.
+
+    Lemma peval_eq_default_sound {σ} (t t' : Term Σ σ) :
+      peval_eq_default t t' ≡ term_eq t t'.
+    Proof.
+      unfold peval_eq_default.
+      destruct (term_get_val_spec t') as [v ->|]; [apply peval_eq_val_sound|].
+      destruct (Term_eqb_spec t t') as [<-|]; [|reflexivity].
+      now rewrite term_eq_refl.
+    Qed.
+
+    Section PevalEqSound.
+
+      Context (f : ∀ [σ], Term Σ σ → Term Σ σ → Term Σ ty.bool).
+
+      (* [f t t'] decides [t = t'] for all [t']. *)
+      #[local] Abbreviation OK t := (∀ t', f t%term t' ≡ term_eq t t').
+
+      Lemma peval_eq_pair_sound {σ1 σ2} (t1 : Term Σ σ1) (t2 : Term Σ σ2) t :
+        OK t1 → OK t2 → peval_eq_pair f t1 t2 t ≡ term_eq (term_pair t1 t2) t.
+      Proof.
+        intros H1 H2; unfold peval_eq_pair.
+        destruct (term_get_pair_sound t) as [[t1' t2'] Ht|]; [|apply peval_eq_default_sound].
+        now rewrite Ht, peval_and_sound, H1, H2, term_eq_pair.
+      Qed.
+
+      Lemma peval_eq_cons_sound {σ} (t1 : Term Σ σ) (t2 : Term Σ (ty.list σ)) t :
+        OK t1 → OK t2 → peval_eq_cons f t1 t2 t ≡ term_eq (term_cons t1 t2) t.
+      Proof.
+        intros H1 H2; unfold peval_eq_cons.
+        destruct (term_get_list_sound t) as [[[t1' t2']|[]] Ht|];
+          [|now rewrite Ht, term_eq_cons_nil|apply peval_eq_default_sound].
+        now rewrite Ht, peval_and_sound, H1, H2, term_eq_cons.
+      Qed.
+
+      Lemma peval_eq_bvapp_sound {m n} (t1 : Term Σ (ty.bvec m))
+        (t2 : Term Σ (ty.bvec n)) t :
+        OK t1 → OK t2 → peval_eq_bvapp f t1 t2 t ≡ term_eq (term_bvapp t1 t2) t.
+      Proof.
+        intros H1 H2; unfold peval_eq_bvapp.
+        destruct (term_get_bvapp_sound t) as [[t1' t2'] Ht|]; [|apply peval_eq_default_sound].
+        now rewrite Ht, peval_and_sound, H1, H2, term_eq_bvapp.
+      Qed.
+
+      Lemma peval_eq_bvcons_sound {n} (t1 : Term Σ ty.bool)
+        (t2 : Term Σ (ty.bvec n)) t :
+        OK t1 → OK t2 → peval_eq_bvcons f t1 t2 t ≡ term_eq (term_bvcons t1 t2) t.
+      Proof.
+        intros H1 H2; unfold peval_eq_bvcons.
+        destruct (term_get_bvcons_sound t) as [[t1' t2'] Ht|]; [|apply peval_eq_default_sound].
+        now rewrite Ht, peval_and_sound, H1, H2, term_eq_bvcons.
+      Qed.
+
+      Lemma peval_eq_inl_sound {σ1 σ2} (t1 : Term Σ σ1) (t : Term Σ (ty.sum σ1 σ2)) :
+        OK t1 → peval_eq_inl f t1 t ≡ term_eq (term_inl t1) t.
+      Proof.
+        intros H; unfold peval_eq_inl.
+        destruct (term_get_sum_sound t) as [[t1'|t2'] Ht|];
+          [now rewrite Ht, H, term_eq_inl|now rewrite Ht, term_eq_inl_inr
+          |apply peval_eq_default_sound].
+      Qed.
+
+      Lemma peval_eq_inr_sound {σ1 σ2} (t2 : Term Σ σ2) (t : Term Σ (ty.sum σ1 σ2)) :
+        OK t2 → peval_eq_inr f t2 t ≡ term_eq (term_inr t2) t.
+      Proof.
+        intros H; unfold peval_eq_inr.
+        destruct (term_get_sum_sound t) as [[t1'|t2'] Ht|];
+          [now rewrite Ht, term_eq_inr_inl|now rewrite Ht, H, term_eq_inr
+          |apply peval_eq_default_sound].
+      Qed.
+
+      Lemma peval_eq_not_sound (t1 t : Term Σ ty.bool) :
+        OK t1 → peval_eq_not f t1 t ≡ term_eq (term_not t1) t.
+      Proof.
+        intros H; unfold peval_eq_not.
+        destruct (term_get_not_sound t) as [t1' Ht|]; [|apply peval_eq_default_sound].
+        now rewrite Ht, H, term_eq_not, term_negb_involutive.
+      Qed.
+
+      Lemma peval_eqs_ctx_sound {Δ} (ts ts' : Env (Term Σ) Δ) :
+        env.All (fun _ t => OK t) ts → peval_eqs_ctx f ts ts' ≡ term_eqs_ctx ts ts'.
+      Proof.
+        intros IH. induction IH; env.destroy ts'; cbn - [peval_and]; [reflexivity|].
+        now rewrite peval_and_sound, IHIH, q.
+      Qed.
+
+      Lemma peval_eqs_nctx_sound {N} {Δ : NCtx N Ty} (ts ts' : NamedEnv (Term Σ) Δ) :
+        env.All (fun _ t => OK t) ts → peval_eqs_nctx f ts ts' ≡ term_eqs_nctx ts ts'.
+      Proof.
+        intros IH. induction IH; env.destroy ts'; cbn - [peval_and]; [reflexivity|].
+        now rewrite peval_and_sound, IHIH, q.
+      Qed.
+
+      Lemma peval_eq_tuple_sound {σs} (ts : Env (Term Σ) σs) t :
+        env.All (fun _ t => OK t) ts → peval_eq_tuple f ts t ≡ term_eq (term_tuple ts) t.
+      Proof.
+        intros IH. destruct t using Term_tuple_case;
+          cbn [peval_eq_tuple Term_tuple_case]; [apply peval_eq_default_sound..|].
+        rewrite term_eq_tuple. now apply peval_eqs_ctx_sound.
+      Qed.
+
+      Lemma peval_eq_union_sound {U K} (t1 : Term Σ (unionk_ty U K)) t :
+        OK t1 → peval_eq_union f t1 t ≡ term_eq (term_union U K t1) t.
+      Proof.
+        intros H; unfold peval_eq_union.
+        destruct (term_get_union_sound t) as [[K' t1'] Ht|]; [|apply peval_eq_default_sound].
+        rewrite Ht. destruct eq_dec as [<-|]; cbn.
+        - now rewrite H, term_eq_union.
+        - now rewrite term_eq_union_neq.
+      Qed.
+
+      Lemma peval_eq_record_sound {R} (ts : NamedEnv (Term Σ) (recordf_ty R)) t :
+        env.All (fun _ t => OK t) ts → peval_eq_record f ts t ≡ term_eq (term_record R ts) t.
+      Proof.
+        intros IH; unfold peval_eq_record.
+        destruct (term_get_record_sound t) as [ts' Ht|]; [|apply peval_eq_default_sound].
+        rewrite Ht, term_eq_record. now apply peval_eqs_nctx_sound.
+      Qed.
+
+    End PevalEqSound.
+
+    #[local] Hint Resolve peval_eq_default_sound peval_eq_pair_sound
+      peval_eq_cons_sound peval_eq_bvapp_sound peval_eq_bvcons_sound
+      peval_eq_inl_sound peval_eq_inr_sound peval_eq_not_sound
+      peval_eq_tuple_sound peval_eq_union_sound peval_eq_record_sound : peval_eq.
+
+    Lemma peval_eq_sound {σ} (t1 t2 : Term Σ σ) : peval_eq t1 t2 ≡ term_eq t1 t2.
+    Proof.
+      revert t2; induction t1; cbn [peval_eq]; try destruct op;
+        cbn [peval_eq_binop peval_eq_unop]; auto with peval_eq.
+      intros t2. rewrite peval_eq_val_sound. apply term_eq_sym.
+    Qed.
+
+    Lemma peval_relop_sound {σ} (op : RelOp σ) (t1 t2 : Term Σ σ) :
+      peval_relop op t1 t2 ≡ term_binop (bop.relop op) t1 t2.
+    Proof.
+      destruct op; cbn [peval_relop]; auto using peval_binop'_sound.
+      - apply peval_eq_sound.
+      - now rewrite peval_not_sound, peval_eq_sound, term_negb_relop.
+    Qed.
+
     Hint Resolve peval_binop'_sound peval_append_sound peval_and_sound
       peval_or_sound peval_plus_sound peval_bvadd_sound peval_bvand_sound
       peval_bvor_sound peval_bvapp_sound peval_update_vector_subrange_sound
-      : core.
+      peval_relop_sound : core.
 
     Lemma peval_binop_sound {σ1 σ2 σ} (op : BinOp σ1 σ2 σ) (t1 : Term Σ σ1) (t2 : Term Σ σ2) :
       peval_binop op t1 t2 ≡ term_binop op t1 t2.
     Proof. destruct op; cbn [peval_binop]; auto. Qed.
-
-    Equations(noeqns) peval_not (t : Term Σ ty.bool) : Term Σ ty.bool :=
-    | term_val _ v                    => term_val ty.bool (negb v)
-    | term_binop bop.and t1 t2        => term_binop bop.or (peval_not t1) (peval_not t2)
-    | term_binop bop.or t1 t2         => term_binop bop.and (peval_not t1) (peval_not t2)
-    | term_binop (bop.relop op) t1 t2 => term_relop_neg op t1 t2
-    | t                               => term_unop uop.not t.
 
     Definition peval_unsigned_bvapp {m1 m2} (t1 : Term Σ (ty.bvec m1))
       (t2 : Term Σ (ty.bvec m2)) : Term Σ ty.int :=
@@ -1164,10 +1748,6 @@ Module Type PartialEvaluationOn (Import B : Base).
                     end
       | _σ => fun t => t
       end.
-
-    Lemma peval_not_sound (t : Term Σ ty.bool) :
-      peval_not t ≡ term_unop uop.not t.
-    Proof. induction t using Term_bool_ind; lsolve; now apply proper_term_binop. Qed.
 
     Lemma peval_unsigned_bvapp_sound [m1 m2] (t1 : Term Σ (ty.bvec m1))
       (t2 : Term Σ (ty.bvec m2)) :
